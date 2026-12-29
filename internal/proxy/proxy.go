@@ -7,21 +7,19 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aleh/docode-waf/internal/config"
-	"github.com/aleh/docode-waf/internal/models"
 	"github.com/aleh/docode-waf/internal/services"
 )
 
 type ReverseProxy struct {
 	config       *config.Config
-	vhosts       map[string]*models.VHost
-	proxies      map[string]*httputil.ReverseProxy
+	mu           sync.RWMutex
+	sites        map[string][]*route
 	transport    *http.Transport
 	vhostService *services.VHostService
 }
@@ -48,43 +46,9 @@ func NewReverseProxy(cfg *config.Config, vhostService *services.VHostService) *R
 
 	return &ReverseProxy{
 		config:       cfg,
-		vhosts:       make(map[string]*models.VHost),
-		proxies:      make(map[string]*httputil.ReverseProxy),
+		sites:        make(map[string][]*route),
 		transport:    transport,
 		vhostService: vhostService,
-	}
-}
-
-func (rp *ReverseProxy) LoadVHosts(vhosts []*models.VHost) {
-	rp.vhosts = make(map[string]*models.VHost)
-	rp.proxies = make(map[string]*httputil.ReverseProxy)
-
-	for _, vhost := range vhosts {
-		if !vhost.Enabled {
-			continue
-		}
-
-		rp.vhosts[vhost.Domain] = vhost
-
-		target, err := url.Parse(vhost.BackendURL)
-		if err != nil {
-			continue
-		}
-
-		proxy := httputil.NewSingleHostReverseProxy(target)
-		proxy.Transport = rp.transport
-		proxy.ErrorHandler = rp.errorHandler
-
-		// Modify request before forwarding
-		director := proxy.Director
-		proxy.Director = func(req *http.Request) {
-			director(req)
-			req.Header.Set("X-Forwarded-Host", req.Host)
-			req.Header.Set("X-Origin-Host", target.Host)
-			req.Header.Set("X-Real-IP", getClientIP(req))
-		}
-
-		rp.proxies[vhost.Domain] = proxy
 	}
 }
 
@@ -105,7 +69,9 @@ func (rp *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		host = host[:colonPos]
 	}
 
-	proxy, exists := rp.proxies[host]
+	rp.mu.RLock()
+	routes, exists := rp.sites[host]
+	rp.mu.RUnlock()
 	if !exists {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -117,7 +83,7 @@ func (rp *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), "start_time", time.Now())
 	r = r.WithContext(ctx)
 
-	proxy.ServeHTTP(w, r)
+	match(routes, cleanPath(r.URL.Path)).proxy.ServeHTTP(w, r)
 }
 
 func (rp *ReverseProxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {

@@ -89,32 +89,6 @@ type CustomLocation struct {
 // VHostTemplate is the nginx configuration template for a virtual host
 const VHostTemplate = `# Virtual Host: {{.Name}}
 # Generated automatically - Optimized for Performance & Security
-{{if .HasUpstream}}
-# Upstream for load balancing: {{.Domain}}
-upstream {{.UpstreamName}}_backend {
-    {{if eq .LoadBalanceMethod "least_conn"}}least_conn;
-    {{else if eq .LoadBalanceMethod "ip_hash"}}ip_hash;
-    {{end}}{{range .Backends}}
-    server {{.}} weight=1 max_fails=3 fail_timeout=30s;{{end}}
-    
-    # Keepalive connections to backend
-    keepalive 32;
-    keepalive_requests 1000;
-    keepalive_timeout 60s;
-}
-{{end}}{{range .CustomLocations}}{{if .HasUpstream}}
-# Upstream for location: {{.Path}}
-upstream {{.UpstreamName}}_backend {
-    {{if eq .LoadBalanceMethod "least_conn"}}least_conn;
-    {{else if eq .LoadBalanceMethod "ip_hash"}}ip_hash;
-    {{end}}{{range .Backends}}
-    server {{.}} weight=1 max_fails=3 fail_timeout=30s;{{end}}
-    
-    keepalive 16;
-    keepalive_requests 500;
-    keepalive_timeout 60s;
-}
-{{end}}{{end}}
 {{if .RateLimitEnabled}}
 # Rate Limiting Zone for this VHost
 limit_req_zone $binary_remote_addr zone=rate_{{sanitizeDomainForUpstream .Domain}}:10m rate={{.RateLimitRate}};
@@ -302,10 +276,9 @@ server {
 {{range .CustomLocations}}
     # Custom Location: {{.Path}}
     location {{.Path}} {
-        rewrite ^{{.Path}}/?(.*) /$1 break;
-        {{if .HasUpstream}}proxy_pass http://{{.UpstreamName}}_backend;
-        {{else if .ProxyPass}}proxy_pass {{.ProxyPass}};
-        {{end}}{{if or .HasUpstream .ProxyPass}}proxy_set_header Host $host;
+        {{if or .HasUpstream .ProxyPass}}# Through the WAF checks first. The Go service rewrites the path and picks the backend.
+        proxy_pass http://waf:8080;
+        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -315,7 +288,7 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         {{else}}proxy_set_header Connection "";
-        {{end}}{{end}}{{if .CustomConfig}}
+        {{end}}{{else}}rewrite ^{{.Path}}/?(.*) /$1 break;{{end}}{{if .CustomConfig}}
         {{.CustomConfig}}{{end}}
     }
 {{end}}
@@ -333,9 +306,9 @@ server {
         return 301 {{.BackendURL}}$request_uri;
         {{else}}
         # Proxy Type (Default)
-        {{if .HasUpstream}}proxy_pass http://{{.UpstreamName}}_backend;
-        {{else}}proxy_pass http://waf:8080;
-        {{end}}proxy_set_header Host $host;
+        # Always through the WAF checks; the Go service balances across backends
+        proxy_pass http://waf:8080;
+        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -352,13 +325,14 @@ server {
         proxy_send_timeout {{.ProxyConnectTimeout}}s;
         proxy_read_timeout {{.ProxyReadTimeout}}s;
         
+{{if .CacheEnabled}}# Off unless the vhost asks for it: a cached answer is served without the WAF checks
         # Proxy Cache Configuration
         proxy_cache backend_cache;
         proxy_cache_valid 200 10m;
         proxy_cache_valid 404 1m;
         proxy_cache_bypass $http_upgrade $http_cache_control;
         proxy_no_cache $http_pragma $http_authorization;
-        add_header X-Cache-Status $upstream_cache_status always;
+        add_header X-Cache-Status $upstream_cache_status always;{{end}}
         {{if .CustomConfig}}
         # Custom Configuration
         {{.CustomConfig}}{{end}}

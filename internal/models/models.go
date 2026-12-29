@@ -31,6 +31,7 @@ type VHost struct {
 	Domain                 string    `json:"domain" db:"domain"`
 	BackendURL             string    `json:"backend_url" db:"backend_url"`
 	Backends               []string  `json:"backends" db:"-"` // Multiple backend URLs for load balancing
+	BackendsJSON           string    `json:"-" db:"backends_json"`
 	LoadBalanceMethod      string    `json:"load_balance_method" db:"load_balance_method"`
 	CustomConfig           string    `json:"custom_config" db:"custom_config"`
 	SSLEnabled             bool      `json:"ssl_enabled" db:"ssl_enabled"`
