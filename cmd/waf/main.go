@@ -97,6 +97,14 @@ func setupVHostsAndCerts(vhostService *services.VHostService, certService *servi
 		log.Printf("Warning: Failed to generate nginx configs: %v", err)
 	} else {
 		log.Printf("Generated nginx configurations for %d vhosts", len(vhosts))
+		// Conf ditulis ulang di disk; nginx-proxy harus diberi tahu agar memuatnya.
+		// Tanpa ini, perubahan hanya terlihat di file tapi tidak aktif sampai
+		// container nginx-proxy di-restart manual.
+		if err := os.WriteFile("/data/nginx/.reload", []byte(time.Now().Format(time.RFC3339)), 0644); err != nil {
+			log.Printf("Warning: Failed to signal nginx reload: %v", err)
+		} else {
+			log.Println("Signalled nginx-proxy to reload its configuration")
+		}
 	}
 }
 
@@ -305,7 +313,7 @@ func setupAdminServer(s *ServerServices) *http.Server {
 
 	// Initialize API handlers
 	vhostHandler := api.NewVHostHandler(s.DB, s.NginxConfigService, s.VHostService, s.CertService, s.ReverseProxyHandler)
-	ipGroupHandler := api.NewIPGroupHandler(s.DB)
+	ipGroupHandler := api.NewIPGroupHandler(s.DB, s.NginxConfigService, s.VHostService)
 	dashboardHandler := api.NewDashboardHandler(s.DB)
 	authHandler := api.NewAuthHandler(s.AuthService, emailService, s.Config, s.DB)
 	certHandler := api.NewCertificateHandler(s.CertService, acmeService)
@@ -461,6 +469,8 @@ func main() {
 	if err == nil {
 		reverseProxyHandler.LoadVHosts(vhosts)
 		setupVHostsAndCerts(vhostService, certService, nginxConfigService)
+	} else {
+		log.Printf("ERROR: Failed to load virtual hosts from database: %v", err)
 	}
 
 	// Start servers

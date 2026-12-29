@@ -3,11 +3,13 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -119,7 +121,12 @@ func (rp *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rp *ReverseProxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	http.Error(w, "Bad Gateway", http.StatusBadGateway)
+	// Timeout upstream -> 504, kegagalan lain -> 502 (biar tidak tertukar saat diagnosa)
+	status, msg := http.StatusBadGateway, "Bad Gateway"
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		status, msg = http.StatusGatewayTimeout, "Gateway Timeout"
+	}
+	http.Error(w, msg, status)
 }
 
 func getClientIP(r *http.Request) string {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/aleh/docode-waf/internal/services"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
@@ -13,12 +14,74 @@ import (
 
 // IPGroupHandler handles IP group requests
 type IPGroupHandler struct {
-	db *sqlx.DB
+	db                 *sqlx.DB
+	nginxConfigService *services.NginxConfigService
+	vhostService       *services.VHostService
 }
 
 // NewIPGroupHandler creates a new IP group handler
-func NewIPGroupHandler(db *sqlx.DB) *IPGroupHandler {
-	return &IPGroupHandler{db: db}
+func NewIPGroupHandler(db *sqlx.DB, nginxConfigService *services.NginxConfigService, vhostService *services.VHostService) *IPGroupHandler {
+	return &IPGroupHandler{db: db, nginxConfigService: nginxConfigService, vhostService: vhostService}
+}
+
+// regenerateVHostsWithIPRules menulis ulang nginx conf untuk semua vhost yang
+// memakai grup IP yang baru berubah, lalu menandai nginx-proxy untuk reload.
+// Tanpa ini, perubahan whitelist/blacklist IP tidak pernah sampai ke nginx.
+func (h *IPGroupHandler) regenerateVHostsWithIPRules(groupIDs []string) {
+	if h.nginxConfigService == nil || h.vhostService == nil || len(groupIDs) == 0 {
+		return
+	}
+
+	rows, err := h.db.Queryx(`
+		SELECT DISTINCT vhost_id::text
+		FROM ip_group_vhosts
+		WHERE ip_group_id = ANY($1::uuid[])
+		  AND vhost_id IS NOT NULL`, pq.Array(groupIDs))
+	if err != nil {
+		log.Printf("[IPGroup] Failed to list affected vhosts: %v", err)
+		return
+	}
+	var vhostIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			vhostIDs = append(vhostIDs, id)
+		}
+	}
+	rows.Close()
+
+	if len(vhostIDs) == 0 {
+		// Aturan IP global (tanpa vhost) tidak muncul di conf mana pun.
+		return
+	}
+
+	regenerated := 0
+	for _, id := range vhostIDs {
+		vhost, err := h.vhostService.GetVHostByID(id)
+		if err != nil {
+			log.Printf("[IPGroup] Failed to load vhost %s: %v", id, err)
+			continue
+		}
+		if err := h.nginxConfigService.GenerateVHostConfig(vhost); err != nil {
+			log.Printf("[IPGroup] Failed to generate config for %s: %v", vhost.Domain, err)
+			continue
+		}
+		regenerated++
+	}
+
+	if regenerated > 0 {
+		reloadNginx()
+		log.Printf("[IPGroup] Regenerated %d vhost config(s) and signalled nginx reload", regenerated)
+	}
+}
+
+// addressGroupIDs mengembalikan group_id dari sebuah IP address
+func (h *IPGroupHandler) addressGroupIDs(addressID string) []string {
+	var gid string
+	if err := h.db.Get(&gid, `SELECT group_id::text FROM ip_addresses WHERE id = $1`, addressID); err != nil {
+		return nil
+	}
+	return []string{gid}
 }
 
 // decodeID decodes a base64-encoded ID to the original UUID string
@@ -235,6 +298,7 @@ func (h *IPGroupHandler) CreateIPGroup(c *gin.Context) {
 		return
 	}
 
+	h.regenerateVHostsWithIPRules([]string{id})
 	c.JSON(http.StatusCreated, gin.H{"id": id, "message": "IP Group created successfully"})
 }
 
@@ -295,6 +359,18 @@ func (h *IPGroupHandler) UpdateIPGroup(c *gin.Context) {
 		return
 	}
 
+	// Vhost yang asosiasinya dihapus juga perlu di-regenerate ulang
+	var previousVhostIDs []string
+	if rows, qErr := tx.Queryx(`SELECT vhost_id::text FROM ip_group_vhosts WHERE ip_group_id = $1`, id); qErr == nil {
+		for rows.Next() {
+			var vid string
+			if rows.Scan(&vid) == nil {
+				previousVhostIDs = append(previousVhostIDs, vid)
+			}
+		}
+		rows.Close()
+	}
+
 	// Delete existing vhost associations
 	_, err = tx.Exec(`DELETE FROM ip_group_vhosts WHERE ip_group_id = $1`, id)
 	if err != nil {
@@ -329,6 +405,7 @@ func (h *IPGroupHandler) UpdateIPGroup(c *gin.Context) {
 		return
 	}
 
+	h.regenerateVHostsWithIPRules(append(previousVhostIDs, input.VhostIDs...))
 	log.Printf("[IPGroup] Successfully updated group %s", id)
 	c.JSON(http.StatusOK, gin.H{"message": "IP Group updated successfully"})
 }
@@ -373,6 +450,7 @@ func (h *IPGroupHandler) AddIPAddress(c *gin.Context) {
 		return
 	}
 
+	h.regenerateVHostsWithIPRules([]string{groupID})
 	c.JSON(http.StatusCreated, gin.H{"id": id, "message": "IP Address added successfully"})
 }
 
@@ -414,6 +492,7 @@ func (h *IPGroupHandler) UpdateIPAddress(c *gin.Context) {
 		return
 	}
 
+	h.regenerateVHostsWithIPRules(h.addressGroupIDs(addressID))
 	c.JSON(http.StatusOK, gin.H{"message": "IP Address updated successfully"})
 }
 
@@ -467,12 +546,15 @@ func (h *IPGroupHandler) DeleteIPAddress(c *gin.Context) {
 		return
 	}
 
+	affectedGroupIDs := h.addressGroupIDs(addressID)
+
 	_, err = h.db.Exec("DELETE FROM ip_addresses WHERE id = $1", addressID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	h.regenerateVHostsWithIPRules(affectedGroupIDs)
 	c.JSON(http.StatusOK, gin.H{"message": "IP Address deleted successfully"})
 }
 
@@ -483,6 +565,19 @@ func (h *IPGroupHandler) DeleteIPGroup(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid ID format"})
 		return
+	}
+
+	// Vhost yang memakai grup ini perlu di-regenerate setelah grup hilang
+	rows, qErr := h.db.Queryx(`SELECT vhost_id::text FROM ip_group_vhosts WHERE ip_group_id = $1`, id)
+	var affectedVhostIDs []string
+	if qErr == nil {
+		for rows.Next() {
+			var vid string
+			if rows.Scan(&vid) == nil {
+				affectedVhostIDs = append(affectedVhostIDs, vid)
+			}
+		}
+		rows.Close()
 	}
 
 	// Delete all addresses in the group first
@@ -499,5 +594,6 @@ func (h *IPGroupHandler) DeleteIPGroup(c *gin.Context) {
 		return
 	}
 
+	h.regenerateVHostsWithIPRules(affectedVhostIDs)
 	c.JSON(http.StatusOK, gin.H{"message": "IP Group deleted successfully"})
 }

@@ -239,6 +239,7 @@ server {
     
     # Per-VHost Upload Size Limit
     client_max_body_size {{.MaxUploadSize}}m;
+    client_body_buffer_size {{.ClientBodyBufferSize}}k;
     
     # Static Assets Caching (Performance Optimization)
     location ~* \.(jpg|jpeg|png|gif|ico|svg|webp|avif)$ {
@@ -301,7 +302,7 @@ server {
 {{range .CustomLocations}}
     # Custom Location: {{.Path}}
     location {{.Path}} {
-        rewrite ^{{.Path}}/(.*) /$1 break;
+        rewrite ^{{.Path}}/?(.*) /$1 break;
         {{if .HasUpstream}}proxy_pass http://{{.UpstreamName}}_backend;
         {{else if .ProxyPass}}proxy_pass {{.ProxyPass}};
         {{end}}{{if or .HasUpstream .ProxyPass}}proxy_set_header Host $host;
@@ -461,6 +462,11 @@ func (s *NginxConfigService) prepareVHostWithLocations(vhost *models.VHost) *VHo
 		geoIPAvailable = true
 	} else if _, err := os.Stat("./data/nginx/geoip/GeoLite2-Country.mmdb"); err == nil {
 		geoIPAvailable = true
+	}
+
+	// Set default ClientBodyBufferSize if not provided
+	if vhost.ClientBodyBufferSize <= 0 {
+		vhost.ClientBodyBufferSize = 1024
 	}
 
 	return &VHostWithLocations{

@@ -80,8 +80,8 @@ func (s *VHostService) ListVHosts() ([]*models.VHost, error) {
 
 	query := `
 		SELECT v.id::text as id, v.name, v.domain, v.backend_url, v.ssl_enabled, 
-		       v.ssl_certificate_id::text as ssl_certificate_id, 
-		       v.ssl_cert_path, v.ssl_key_path, v.enabled, v.created_at, v.updated_at,
+		       COALESCE(v.ssl_certificate_id::text, '') as ssl_certificate_id, 
+		       COALESCE(v.ssl_cert_path, '') as ssl_cert_path, COALESCE(v.ssl_key_path, '') as ssl_key_path, v.enabled, v.created_at, v.updated_at,
                COALESCE(v.type, 'proxy') as type, COALESCE(v.custom_config, '') as custom_config,
                COALESCE(v.load_balance_method, 'round_robin') as load_balance_method,
                COALESCE(v.defense_mode, 'defense') as defense_mode, v.max_upload_size, v.proxy_read_timeout, v.proxy_connect_timeout,
@@ -110,8 +110,8 @@ func (s *VHostService) GetVHostByID(id string) (*models.VHost, error) {
 
 	query := `
 		SELECT v.id::text as id, v.name, v.domain, v.backend_url, v.ssl_enabled, 
-		       v.ssl_certificate_id::text as ssl_certificate_id,
-		       v.ssl_cert_path, v.ssl_key_path, v.enabled, v.created_at, v.updated_at,
+		       COALESCE(v.ssl_certificate_id::text, '') as ssl_certificate_id,
+		       COALESCE(v.ssl_cert_path, '') as ssl_cert_path, COALESCE(v.ssl_key_path, '') as ssl_key_path, v.enabled, v.created_at, v.updated_at,
                COALESCE(v.type, 'proxy') as type, COALESCE(v.custom_config, '') as custom_config,
                COALESCE(v.load_balance_method, 'round_robin') as load_balance_method,
                COALESCE(v.defense_mode, 'defense') as defense_mode, v.max_upload_size, v.proxy_read_timeout, v.proxy_connect_timeout,
