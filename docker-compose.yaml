@@ -15,6 +15,13 @@ services:
     volumes:
       - ./data/postgresql/pgdata:/var/lib/postgresql/data
       - ./migrations/init.sql:/docker-entrypoint-initdb.d/001_init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USER} -d ${DATABASE_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
     networks:
       - waf-network
 
@@ -25,6 +32,13 @@ services:
       - "${REDIS_PORT}:6379"
     volumes:
       - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
     networks:
       - waf-network
 
@@ -36,8 +50,10 @@ services:
       - "${SERVER_PORT}:${SERVER_PORT}"
       - "${SERVER_ADMIN_PORT}:${SERVER_ADMIN_PORT}"
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       - DATABASE_HOST=postgres
       - REDIS_HOST=redis
@@ -53,6 +69,7 @@ services:
       - ./data/nginx/config:/app/nginx/conf.d
       - ./data/nginx:/data/nginx  # Mount for reload signal
       - ./data/waf:/app/data
+
     networks:
       - waf-network
     restart: unless-stopped
@@ -67,6 +84,7 @@ services:
       - waf
     networks:
       - waf-network
+    restart: unless-stopped
 
   # Nginx Reverse Proxy for VHosts
   nginx-proxy:
@@ -85,7 +103,8 @@ services:
       - ./data/nginx/cache:/var/cache/nginx  # Proxy cache directory
       - ./data/nginx/geoip:/etc/nginx/geoip:ro # GeoIP database
     depends_on:
-      - waf
+      waf:
+        condition: service_healthy
     networks:
       - waf-network
     restart: unless-stopped
