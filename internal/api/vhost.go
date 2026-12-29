@@ -375,11 +375,13 @@ func (h *VHostHandler) finalizeVHostChange(id string, input models.VHostInput) {
 			_ = h.nginxConfigService.GenerateVHostConfig(v)
 		}
 	}
-	h.reloadNginx()
+	reloadNginx()
 	if h.proxyReloader != nil { _ = h.proxyReloader.ReloadVHosts() }
 }
 
-func (h *VHostHandler) reloadNginx() {
+// reloadNginx menandai nginx-proxy agar memuat ulang config dari disk.
+// Fungsi paket karena handler IP group juga mengubah isi conf vhost.
+func reloadNginx() {
 	_ = os.WriteFile("/data/nginx/.reload", []byte(time.Now().Format(time.RFC3339)), 0644)
 }
 
@@ -472,7 +474,7 @@ func (h *VHostHandler) UpdateVHostConfig(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	h.reloadNginx()
+	reloadNginx()
 	c.JSON(http.StatusOK, gin.H{"message": "Config updated successfully", "domain": domain})
 }
 
@@ -490,7 +492,7 @@ func (h *VHostHandler) RegenerateAllConfigs(c *gin.Context) {
 			}
 		}
 	}
-	h.reloadNginx()
+	reloadNginx()
 	if h.proxyReloader != nil { _ = h.proxyReloader.ReloadVHosts() }
 	c.JSON(http.StatusOK, gin.H{"message": "Configs regenerated successfully", "regenerated": regenerated, "count": len(regenerated)})
 }
